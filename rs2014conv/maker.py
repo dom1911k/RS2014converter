@@ -7,8 +7,10 @@ Building runs make_cdlc.py on that folder; results go to <folder>/output/<Artist
 
 from __future__ import annotations
 
+import filecmp
 import json
 import re
+import shutil
 import sys
 import urllib.request
 from dataclasses import dataclass, field
@@ -48,6 +50,7 @@ class Song:
     cover: str = ""   # "" = the album cover is looked up online
     folder: Path | None = None
     extra: dict = field(default_factory=dict)  # other song.yaml keys (chart_offset, strings...)
+    error: str = ""   # why song.yaml couldn't be read
 
     def path(self, value: str) -> Path | None:
         if not value:
@@ -117,10 +120,33 @@ def load_song(path: Path) -> Song:
     return s
 
 
+def new_folder(song: Song, base: Path | None = None) -> Path:
+    """The folder a new song gets in the songs folder (it may exist already: the same song)."""
+    return (base or songs_dir()) / safe_name(f"{song.artist} - {song.title}")
+
+
+def adopt_existing(song: Song, folder: Path) -> Song:
+    """A new song that exists already: use its folder, and keep what the new one doesn't say."""
+    try:
+        old = load_song(folder)
+    except Exception:  # noqa: BLE001 - a broken song.yaml is replaced
+        old = Song(folder=folder)
+    song.folder = folder
+    for k in ("album", "year", "tuning", "cover"):
+        if not getattr(song, k):
+            setattr(song, k, getattr(old, k))
+    if not song.tab and old.path(old.tab) and old.path(old.tab).exists():
+        song.tab = old.tab
+    song.extra = {**old.extra, **song.extra}
+    if song.audio and song.path(song.audio) != old.path(old.audio):
+        song.extra.pop("chart_offset", None)   # synced to the other audio file
+    return song
+
+
 def save_song(song: Song, base: Path | None = None) -> Path:
     """Write song.yaml (into the song's folder, or a new folder in the songs folder)."""
     if song.folder is None:
-        song.folder = (base or songs_dir()) / safe_name(f"{song.artist} - {song.title}")
+        song.folder = new_folder(song, base)
     song.folder.mkdir(parents=True, exist_ok=True)
 
     def rel(v: str) -> str:
@@ -150,6 +176,28 @@ def save_song(song: Song, base: Path | None = None) -> Path:
 
 def build_command(folder: Path) -> list[str]:
     return [sys.executable, str(config.ROOT / "make_cdlc.py"), str(folder)]
+
+
+# The build's steps in order ("== ..." lines), for "step 3 of 9". A build has either the two
+# tab steps or the transcription; both ways it is the same number of steps on screen.
+STEPS = ("Loading audio", "Bass stem", "Beat map", ("Reading tab", "Transcribing bass"), "Aligning tab to audio",
+         "Fingering", "Sections", "Writing Rocksmith files", "Review files", "Packaging")
+STEP_TEXT = {
+    "Loading audio": "Loading the audio", "Bass stem": "Separating the bass from the song (the longest step)",
+    "Beat map": "Finding the beats", "Reading tab": "Reading the tab", "Transcribing bass": "Writing down the bass notes",
+    "Aligning tab to audio": "Lining the tab up with the recording", "Fingering": "Choosing hand positions",
+    "Sections": "Finding verses and choruses", "Writing Rocksmith files": "Writing the Rocksmith files",
+    "Review files": "Making the check mix", "Packaging": "Building the .psarc (Wwise)",
+}
+
+
+def step_info(line: str) -> tuple[int, int, str]:
+    """(number, of how many, plain text) of a step line's text; number 0 = not a known step."""
+    for i, names in enumerate(STEPS, start=1):
+        for name in names if isinstance(names, tuple) else (names,):
+            if line.startswith(name):
+                return i, len(STEPS), STEP_TEXT[name]
+    return 0, len(STEPS), line
 
 
 def repackage_command(out_dir: Path) -> list[str]:
@@ -187,6 +235,44 @@ def report_checks(report: Path) -> list[str]:
     return out
 
 
+def dlc_folder(cfg: dict | None = None) -> Path | None:
+    """Rocksmith's dlc folder from the settings, if it exists."""
+    cfg = cfg if cfg is not None else config.load(None)
+    dest = (cfg.get("packaging") or {}).get("copy_to_folder") or ""
+    return Path(dest) if dest and Path(dest).is_dir() else None
+
+
+def dlc_index(dlc: Path | None) -> dict[int, list[Path]]:
+    """The .psarc files in the dlc folder (and its subfolders) by size."""
+    out: dict[int, list[Path]] = {}
+    if dlc:
+        for p in dlc.rglob("*.psarc"):
+            try:
+                out.setdefault(p.stat().st_size, []).append(p)
+            except OSError:
+                pass
+    return out
+
+
+def in_rocksmith(res: Result | None, dlc: Path | None, index: dict | None = None) -> bool:
+    """Is this CDLC (this build of it) in Rocksmith's dlc folder? Also under another name."""
+    if not res or not res.psarc or not dlc:
+        return False
+    try:
+        same_size = (index if index is not None else dlc_index(dlc)).get(res.psarc.stat().st_size, [])
+        return any(filecmp.cmp(res.psarc, p) for p in same_size)
+    except OSError:
+        return False
+
+
+def install(res: Result, dlc: Path) -> None:
+    """Copy a finished CDLC into Rocksmith's dlc folder. OSError with a plain reason if not possible."""
+    try:
+        shutil.copy2(res.psarc, dlc / res.psarc.name)
+    except PermissionError as e:
+        raise OSError(f"{res.psarc.name} is in use. Close Rocksmith and try again.") from e
+
+
 def latest_result(folder: Path) -> Result | None:
     out_root = Path(folder) / "output"
     reports = sorted(out_root.glob("*/report.txt"), key=lambda p: p.stat().st_mtime) if out_root.exists() else []
@@ -202,7 +288,9 @@ def latest_result(folder: Path) -> Result | None:
     tab = next((ln[4:].strip() for ln in lines if ln.startswith("Tab:")), "")
     cover = out / "project" / "cover.png"
     cover_source = next((ln[6:].strip() for ln in lines if ln.startswith("Cover:")), "")
-    return Result(out, psarcs[-1] if psarcs else None, report_checks(reports[-1]), mixes[0] if mixes else None,
+    # A .psarc of an earlier build doesn't count when the last one failed.
+    failed = packaging.startswith(("Packaging: FAILED", "Packaging: NOT DONE"))
+    return Result(out, psarcs[-1] if psarcs and not failed else None, report_checks(reports[-1]), mixes[0] if mixes else None,
                   projects[0] if projects else None, packaging, tab, cover if cover.exists() else None, cover_source)
 
 
@@ -216,8 +304,10 @@ def list_songs(base: Path | None = None) -> list[tuple[Path, Song, Result | None
         if d.is_dir() and (d / "song.yaml").exists():
             try:
                 out.append((d, load_song(d), latest_result(d)))
-            except Exception:  # noqa: BLE001 - a broken song.yaml shouldn't hide the others
-                continue
+            except Exception as e:  # noqa: BLE001 - a broken song.yaml shouldn't hide the others (or itself)
+                artist, title = guess_from_name(d)
+                reason = str(e).splitlines()[0] if str(e) else type(e).__name__
+                out.append((d, Song(title=title, artist=artist, folder=d, error=f"song.yaml can't be read: {reason}"), None))
     out.sort(key=lambda x: max([(x[0] / "song.yaml").stat().st_mtime] + ([x[2].out_dir.stat().st_mtime] if x[2] else [])), reverse=True)
     return out
 

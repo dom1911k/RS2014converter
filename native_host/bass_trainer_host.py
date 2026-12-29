@@ -99,21 +99,18 @@ def wwise_found(cfg: dict | None = None) -> bool | None:
     return find_wwise(cfg) is not None
 
 
-def report_checks(report: Path) -> list[str]:
-    """The 'PLEASE CHECK' items of report.txt."""
-    if not report.exists():
-        return []
-    out, inside = [], False
-    for line in report.read_text(encoding="utf-8", errors="replace").splitlines():
-        if line.startswith("PLEASE CHECK"):
-            inside = True
-            continue
-        if inside:
-            if line.startswith("  * "):
-                out.append(line[4:])
-            elif not line.strip():
-                break
-    return out
+def keep_song_edits(folder: Path, text: str) -> str:
+    """A new song.yaml for a song that exists already: album, year, cover and tuning that were
+    filled in with the CDLC Maker stay (the extension doesn't know them)."""
+    import yaml
+
+    try:
+        old = yaml.safe_load((folder / "song.yaml").read_text(encoding="utf-8")) or {}
+        new = yaml.safe_load(text) or {}
+        keep = {k: old[k] for k in ("album", "year", "cover", "tuning") if old.get(k) and not new.get(k)}
+    except (OSError, yaml.YAMLError, AttributeError):
+        return text
+    return text.rstrip("\n") + "\n" + yaml.safe_dump(keep, allow_unicode=True, sort_keys=False) if keep else text
 
 
 class Host:
@@ -125,12 +122,19 @@ class Host:
         self.audio_path: Path | None = None
         self.audio_size = 0
         self.proc: subprocess.Popen | None = None
+        self.cancelled = False
+        self.builder: threading.Thread | None = None
         # The command that builds a song folder (tests replace it).
         self.build_cmd = build_cmd or [sys.executable, str(ROOT / "make_cdlc.py")]
+
+    def reload_settings(self) -> None:
+        """The CDLC Maker may have changed the dlc folder meanwhile."""
+        self.cfg["packaging"] = load_cfg().get("packaging") or {}
 
     def handle(self, msg: dict) -> None:
         t = msg.get("type")
         if t == "hello":
+            self.reload_settings()
             self.write({"type": "hello", "version": VERSION, "songsDir": str(songs_dir(self.cfg)),
                         "dlcFolder": (self.cfg.get("packaging") or {}).get("copy_to_folder") or "",
                         "wwise": wwise_found(self.cfg)})
@@ -138,7 +142,9 @@ class Host:
             folder = songs_dir(self.cfg) / safe_name(msg["folder"])
             folder.mkdir(parents=True, exist_ok=True)
             for f in msg.get("files") or []:
-                (folder / safe_name(f["name"])).write_text(f["text"], encoding="utf-8", newline="\n")
+                name = safe_name(f["name"])
+                text = keep_song_edits(folder, f["text"]) if name == "song.yaml" else f["text"]
+                (folder / name).write_text(text, encoding="utf-8", newline="\n")
             self.dir = folder
             audio = msg.get("audio")
             if audio:
@@ -161,14 +167,20 @@ class Host:
             self.write({"type": "saved", "dir": str(self.dir)})
         elif t == "build":
             # In the background, so a "cancel" can still be read meanwhile.
-            threading.Thread(target=self._build_safe, daemon=True).start()
+            if self.builder and self.builder.is_alive():
+                raise ValueError("a build is already running")
+            self.cancelled = False
+            self.builder = threading.Thread(target=self._build_safe, daemon=True)
+            self.builder.start()
         elif t == "open":
             self.open_folder(msg)
         elif t == "test":
             self.send_test(msg)
         elif t == "cancel":
-            if self.proc and self.proc.poll() is None:
-                self.proc.terminate()
+            from rs2014conv.desktop import stop_process
+
+            self.cancelled = True
+            stop_process(self.proc)
 
     def _build_safe(self) -> None:
         try:
@@ -177,6 +189,8 @@ class Host:
             self.write({"type": "done", "ok": False, "error": str(e)})
 
     def build(self) -> None:
+        from rs2014conv import maker
+
         if self.dir is None:
             raise ValueError("nothing to build")
         env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
@@ -189,21 +203,21 @@ class Host:
             if not line:
                 continue
             if line.startswith("== "):
-                self.write({"type": "step", "text": line[3:]})
+                n, of, text = maker.step_info(line[3:])
+                self.write({"type": "step", "text": text, "n": n, "of": of})
             if line.startswith("FAILED:") or "ERROR" in line:
                 last_error = line
             self.write({"type": "log", "line": line})
         code = self.proc.wait()
-        out_root = self.dir / "output"
-        reports = sorted(out_root.glob("*/report.txt"), key=lambda p: p.stat().st_mtime) if out_root.exists() else []
-        out_dir = reports[-1].parent if reports else None
-        psarcs = sorted(out_dir.glob("*.psarc"), key=lambda p: p.stat().st_mtime) if out_dir else []
-        dest = (self.cfg.get("packaging") or {}).get("copy_to_folder") or ""
-        copied = dest if psarcs and dest and (Path(dest) / psarcs[-1].name).exists() else ""
-        ok = code == 0 and out_dir is not None
-        self.write({"type": "done", "ok": ok, "code": code, "outDir": str(out_dir or ""),
-                    "psarc": str(psarcs[-1]) if psarcs else "", "copiedTo": copied,
-                    "checks": report_checks(out_dir / "report.txt") if out_dir else [],
+        self.reload_settings()
+        res = maker.latest_result(self.dir)
+        dlc = maker.dlc_folder(self.cfg)
+        ok = code == 0 and res is not None
+        self.write({"type": "done", "ok": ok, "code": code, "cancelled": self.cancelled,
+                    "outDir": str(res.out_dir) if res else "",
+                    "psarc": str(res.psarc) if res and res.psarc else "",
+                    "copiedTo": str(dlc) if maker.in_rocksmith(res, dlc) else "",
+                    "checks": res.checks if res else [],
                     "error": "" if ok else (last_error or f"make_cdlc stopped (code {code})")})
 
     def song_folder(self, name: str) -> Path:
@@ -263,6 +277,11 @@ def main() -> int:
             send({"type": "done", "ok": False, "error": f"bad message: {e}"})
             return 1
         if msg is None:
+            # The page was closed: let a running build finish if Chrome lets us (it shows up in
+            # the CDLC Maker); there's nobody to report to any more.
+            host.write = lambda _msg: None
+            if host.builder:
+                host.builder.join()
             return 0
         try:
             host.handle(msg)

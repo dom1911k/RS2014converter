@@ -144,14 +144,20 @@ if (-not $dotnet) {
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = "1"
 $env:DOTNET_NOLOGO = "1"
 $packagerExe = Join-Path $Root "packager\publish\RsPackager.exe"
-# Only (re)build when the packager's sources are newer than the built one (updates stay quick).
-$sources = Get-ChildItem (Join-Path $Root "packager") -File | Where-Object { $_.Extension -in ".fs", ".fsproj", ".props", ".config" }
-$upToDate = (Test-Path $packagerExe) -and -not ($sources | Where-Object { $_.LastWriteTime -gt (Get-Item $packagerExe).LastWriteTime })
+# Only (re)build when the packager's sources changed since it was built (updates stay quick).
+# Compared by content: the dates of downloaded files say nothing about when they changed here.
+$sources = Get-ChildItem (Join-Path $Root "packager") -File | Where-Object { $_.Extension -in ".fs", ".fsproj", ".props", ".config" } | Sort-Object Name
+$sourcesId = (($sources | ForEach-Object { (Get-FileHash $_.FullName -Algorithm SHA256).Hash }) + $RsNetCommit) -join "-"
+$sourcesFile = Join-Path $Root "packager\publish\sources.txt"
+$builtId = if (Test-Path $sourcesFile) { (Get-Content $sourcesFile -Raw).Trim() } else { "" }
+$upToDate = (Test-Path $packagerExe) -and ($builtId -eq $sourcesId)
 if (-not $upToDate) {
     & $dotnet publish (Join-Path $Root "packager\RsPackager.fsproj") -c Release -r win-x64 --self-contained true -o (Join-Path $Root "packager\publish")
     if ($LASTEXITCODE -ne 0) {
         if (Test-Path $packagerExe) { Warn "Rebuilding the packager failed; the existing one is kept." }
         else { Fail "Building the packager failed (see the messages above)." }
+    } else {
+        Set-Content $sourcesFile $sourcesId -Encoding ASCII
     }
 }
 Ok "packager\publish\RsPackager.exe"

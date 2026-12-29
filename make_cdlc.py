@@ -66,7 +66,8 @@ def main(argv: list[str] | None = None) -> int:
                            and (p.suffix.lower() != ".json" or is_btchart(p)))
             return files[0] if files else None
 
-        audio = find("audio", AUDIO_EXT, exclude=("bass", "stem", "preview"))
+        # Without an "audio:" line: not the bass stem or a preview, unless it's the only file.
+        audio = find("audio", AUDIO_EXT, exclude=("bass", "stem", "preview")) or find("audio", AUDIO_EXT)
         if audio is None:
             print(f"No audio file found in {folder}", file=sys.stderr)
             return 2
@@ -75,7 +76,8 @@ def main(argv: list[str] | None = None) -> int:
             stem = (folder / song["stem"]).resolve()
         else:  # an audio file with "bass" or "stem" in its name is used as the bass stem
             stems = sorted(p for p in folder.iterdir() if p.suffix.lower() in AUDIO_EXT
-                           and any(x in p.stem.lower() for x in ("bass", "stem")))
+                           and any(x in p.stem.lower() for x in ("bass", "stem"))
+                           and p.resolve() != audio)   # (the song may have "bass" in its name, too)
             stem = stems[0] if stems else None
         cover = find("cover", IMG_EXT)
     else:

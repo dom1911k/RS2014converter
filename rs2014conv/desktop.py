@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -100,6 +101,77 @@ def find_wwise(cfg: dict | None = None) -> Path | None:
         if exe.exists():
             return exe
     return None
+
+
+def stop_process(proc) -> None:
+    """Stop a running build with everything it started (separation, packager, Wwise)."""
+    import subprocess
+
+    if proc is None or proc.poll() is not None:
+        return
+    if sys.platform == "win32":
+        r = subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if r.returncode == 0:
+            return
+    proc.terminate()
+
+
+def find_packager(cfg: dict) -> list[str] | None:
+    p = cfg["packaging"].get("packager_path")
+    candidates = [Path(p)] if p else []
+    for base in (ROOT / "packager" / "publish", ROOT / "packager" / "bin" / "Release" / "net10.0"):
+        candidates += [base / "RsPackager.exe", base / "RsPackager"]
+    for c in candidates:
+        if c.exists():
+            return [str(c)]
+    dll = ROOT / "packager" / "bin" / "Release" / "net10.0" / "RsPackager.dll"
+    if dll.exists() and shutil.which("dotnet"):
+        return [shutil.which("dotnet"), str(dll)]
+    return None
+
+
+def check_setup(cfg: dict) -> list[tuple[str, str]]:
+    """What a CDLC needs to be built and to show up in the game: [("ok" | "warn" | "info", text)]."""
+    out = []
+    dest = (cfg.get("packaging") or {}).get("copy_to_folder") or ""
+    dlc = Path(dest) if dest else None
+    if dlc and dlc.is_dir():
+        out.append(("ok", f"Rocksmith's dlc folder: {dlc}"))
+        game = dlc.parent
+        if not (game / "Rocksmith2014.exe").exists():
+            out.append(("warn", f"Rocksmith2014.exe isn't in {game}. Is this really the game's dlc folder? (Change... at the bottom)"))
+        # (Windows file names ignore upper / lower case.)
+        names = {p.name.lower() for p in game.iterdir()}
+        if "d3dx9_42.dll" in names:
+            out.append(("ok", "CDLC enabler (D3DX9_42.dll) is installed."))
+        else:
+            out.append(("warn", "The CDLC enabler (D3DX9_42.dll) isn't in the game folder: Rocksmith won't show any custom "
+                                "songs. Get it from CustomsForge (or with the RSMods installer)."))
+        # Names the game ignores: CDLC must end in _p.psarc on Windows.
+        wrong = [p.name for p in dlc.rglob("*.psarc") if not p.name.lower().endswith("_p.psarc")]
+        if wrong:
+            out.append(("warn", "Rocksmith only loads files ending in _p.psarc. Rename: " + ", ".join(sorted(wrong)[:5])))
+        ini = game / "Rocksmith.ini"
+        if ini.exists():
+            text = ini.read_text(encoding="utf-8", errors="replace")
+            m = re.search(r"^\s*RealToneCableOnly\s*=\s*(\d)", text, re.M | re.I)
+            if m and m.group(1) == "1":
+                out.append(("ok", "Rocksmith listens only to the Real Tone Cable (RealToneCableOnly=1)."))
+            else:
+                out.append(("info", "Rocksmith may also use a headset microphone as a player. With the Real Tone Cable, set "
+                                    "RealToneCableOnly=1 in Rocksmith.ini."))
+    elif dest:
+        out.append(("warn", f"The dlc folder doesn't exist: {dest}. Choose the right one with Change... at the bottom."))
+    else:
+        out.append(("warn", "No Rocksmith dlc folder is set, so finished CDLC aren't put into the game (Change... at the bottom)."))
+    wwise = find_wwise(cfg)
+    out.append(("ok", f"Wwise: {wwise}") if wwise else
+               ("warn", "Wwise 2023 isn't installed: the .psarc can't be made (How to install Wwise, at the bottom)."))
+    out.append(("ok", "The .psarc packager is ready.") if find_packager(cfg) else
+               ("warn", "The .psarc packager is missing: click 'Check for updates', it is built again."))
+    out.append(("info", "Bass sounds much too low in the game? Turn 'Emulated Bass' off in Rocksmith's settings."))
+    return out
 
 
 BASS_TRAINER_ID = "gbbniikkcomblgdcdmbcanlcilmaeohh"   # fixed by the key in the extension's manifest

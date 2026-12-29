@@ -12,6 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .desktop import find_packager
 from . import audio_io, beats as beats_mod, checkmix, cover, exports, fingering, project, rsxml, sections, tidy, tuning
 from .config import ROOT
 from .log import collected_warnings, info, step, warn
@@ -145,20 +146,6 @@ def _check_notes(chart: Chart) -> None:
     chart.notes = out
 
 
-def find_packager(cfg: dict) -> list[str] | None:
-    p = cfg["packaging"].get("packager_path")
-    candidates = [Path(p)] if p else []
-    for base in (ROOT / "packager" / "publish", ROOT / "packager" / "bin" / "Release" / "net10.0"):
-        candidates += [base / "RsPackager.exe", base / "RsPackager"]
-    for c in candidates:
-        if c.exists():
-            return [str(c)]
-    dll = ROOT / "packager" / "bin" / "Release" / "net10.0" / "RsPackager.dll"
-    if dll.exists() and shutil.which("dotnet"):
-        return [shutil.which("dotnet"), str(dll)]
-    return None
-
-
 # --------------------------------------------------------------------------- main
 
 def run(inp: SongInputs, cfg: dict, package: bool = True) -> Path:
@@ -261,9 +248,6 @@ def run(inp: SongInputs, cfg: dict, package: bool = True) -> Path:
         if 1 - al.cost < 0.5:
             report.check(f"The tab matches the recording poorly overall (quality {1 - al.cost:.2f}). "
                          "Is it the same version of the song, and the right track (--track)?")
-        if al.flagged:
-            report.check(f"{len(al.flagged)} measure(s) where tab and recording disagree - see the list below "
-                         "and listen there.")
         if cfg["tab"].get("snap_to_onsets", False):
             moved, med_ms = tab_align.snap_to_onsets(notes, stem_path, float(cfg["tab"].get("snap_tolerance", 0.04)))
             info(f"{moved} tab note(s) nudged onto the attacks in the recording (median {med_ms:.0f} ms)")
@@ -289,7 +273,8 @@ def run(inp: SongInputs, cfg: dict, package: bool = True) -> Path:
         else:
             tun, tname, why = tuning.guess_tuning([n.pitch for n in notes], inp.strings)
             tuning_note = f"{tname} (GUESSED: {why}) - pass --tuning if this is wrong"
-            report.check(f"The tuning was guessed: {tname} ({why}). Give --tuning if it's wrong.")
+            report.check(f"The tuning was guessed: {tname} ({why}). If it's wrong, choose the right "
+                         "one under 'Tuning' in the CDLC Maker (or give --tuning) and make it again.")
             info(f"Tuning guess: {tname} ({why})")
         beat_list, tsigs = beats_from_map(bm)
         report.add(f"Transcription: {stats}")
@@ -496,6 +481,9 @@ def run(inp: SongInputs, cfg: dict, package: bool = True) -> Path:
                f"difficulty levels: 1 (no dynamic difficulty)")
     report.add("Sections: " + ", ".join(f"{s.name} {_fmt(s.time)}" for s in chart.sections))
     if chart.flagged:
+        spots = ", ".join(_fmt(a) for a, _, _ in chart.flagged[:6]) + (", ..." if len(chart.flagged) > 6 else "")
+        report.check(f"{len(chart.flagged)} measure(s) where tab and recording disagree: listen to the check mix "
+                     f"at {spots} (all of them are in report.txt).")
         report.add("")
         report.add("Sections where the tab alignment looks off (times in the check mix / game):")
         for a, b, r in chart.flagged:
@@ -576,6 +564,10 @@ def packaging_hint(output: str) -> str:
     return ""
 
 
+COPY_BLOCKED = ("The .psarc couldn't be copied to Rocksmith's dlc folder: the file there is in use. Close Rocksmith, "
+                "then click 'Put into Rocksmith' in the CDLC Maker.")
+
+
 def _package(rs2dlc: Path, out_dir: Path, cfg: dict, report: Report) -> Path | None:
     cmd = find_packager(cfg)
     if not cmd:
@@ -649,6 +641,9 @@ def _package(rs2dlc: Path, out_dir: Path, cfg: dict, report: Report) -> Path | N
             report.add(f"  copied to {dest}")
         except OSError as e:
             warn(f"Could not copy the .psarc to {dest}: {e}")
+            if isinstance(e, PermissionError) and Path(dest).is_dir():
+                report.check(COPY_BLOCKED)
+                return psarc
             report.check(f"The .psarc couldn't be copied to Rocksmith's dlc folder ({dest}"
                          + (": that folder doesn't exist" if not Path(dest).is_dir() else "")
                          + "). Choose the right folder with 'Change…' at the bottom of the CDLC Maker, "

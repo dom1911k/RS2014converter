@@ -35,7 +35,7 @@ def pump(sec):
     while time.time() < end: root.update(); time.sleep(0.02)
 pump(1)
 out = {'songs': list(app.listbox.get(0, 'end')), 'title': app.fields['title'].get(), 'audio': app.fields['audio'].get(), 'step': app.step_lbl.cget('text')}
-app.make(); pump(0.4); out['during'] = app.step_lbl.cget('text')
+app.make(); pump(0.4); out['during'] = app.step_lbl.cget('text'); out['busy'] = (str(app.listbox.cget('state')), str(app.new_btn.cget('state')))
 t0 = time.time()
 while app.proc and time.time() - t0 < 20: pump(0.2)
 pump(0.5)
@@ -48,9 +48,31 @@ pump(0.5)
 out.update({'after': app.step_lbl.cget('text'), 'checks': app.checks_lbl.cget('text'), 'songsAfter': list(app.listbox.get(0, 'end')),
             'buttons': [b.cget('text') for b in (app.out_btn, app.mix_btn, app.report_btn) if b.winfo_ismapped()],
             'dlc': app.dlc_lbl.cget('text'), 'wwise': app.wwise_lbl.cget('text')})
+# Into Rocksmith: with one click, also for all songs at once; then "Start Rocksmith".
+(tmp / 'dlc').mkdir(); app.refresh_status(); app.refresh_songs(); app.show_result(app.current_result()); pump(0.3)
+subprocess.run(['import', '-window', 'root', shot.replace('.png', '-ready.png')])
+out['installVisible'] = (app.install_btn.winfo_ismapped(), app.install_all_btn.winfo_ismapped(), app.install_all_btn.cget('text'))
+said = []; m.messagebox.showinfo = lambda *a: said.append(a[1])
+app.install_all(); pump(0.3)
+out['installed'] = (sorted(p.name for p in (tmp / 'dlc').iterdir()), app.play_btn.winfo_ismapped(), app.install_all_btn.winfo_ismapped(), app.listbox.get(0), said)
 subprocess.run(['import', '-window', 'root', shot])
+# A song sent from Chrome shows up when the window gets the focus again.
+new = tmp / 'songs' / 'Band - Second'; new.mkdir(); (new / 'song.yaml').write_text('title: Second\nartist: Band\nbad: 1\n')
+app.last_look = 0; app.look_again(); pump(0.2); out['newSong'] = list(app.listbox.get(0, 'end'))
+# Stop: says so, and what was made before is still there.
+maker.build_command = lambda folder: [sys.executable, '-c', 'import time; print("== Bass stem", flush=True); time.sleep(60)']
+app.make(); pump(0.6); app.cancel(); t0 = time.time()
+while app.proc and time.time() - t0 < 10: pump(0.2)
+pump(0.2); out['stopped'] = (app.step_lbl.cget('text'), app.out_btn.winfo_ismapped(), str(app.new_btn.cget('state')))
+app.show_setup(); pump(0.4); subprocess.run(['import', '-window', 'root', shot.replace('.png', '-setup.png')]); app.setup_win.destroy()
 # A dropped audio file: title and artist from the file name.
 af = tmp / 'Muse - Hysteria.mp3'; af.write_bytes(b'x'); app.load(af); pump(0.3)
 out['dropped'] = (app.fields['artist'].get(), app.fields['title'].get())
-print(out)
+out['selection'] = app.listbox.curselection()
+import json; print(json.dumps(out, indent=1, ensure_ascii=False))
+assert out['busy'] == ('disabled', 'disabled') and 'Step ' in out['during'] and out['repackVisible']
+assert out['installVisible'][:2] == (1, 1) and out['installed'][1:3] == (1, 0) and out['installed'][3].startswith('✓')
+assert any('Second' in x for x in out['newSong']) and out['stopped'][0].startswith('Stopped') and out['stopped'][2] == 'normal'
+assert out['dropped'] == ('Muse', 'Hysteria') and out['selection'] == ()
+print('PASS')
 root.destroy()

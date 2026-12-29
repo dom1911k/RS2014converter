@@ -13,7 +13,8 @@ from . import config
 from .pipeline import Report, _package
 
 PACKAGING_CHECKS = ("Building the .psarc failed", "No .psarc was built", "Wwise 2023 wasn't found",
-                    "Your Wwise is a version", "Wwise couldn't convert", "DLC Builder's chart checks")
+                    "Your Wwise is a version", "Wwise couldn't convert", "DLC Builder's chart checks",
+                    "The .psarc couldn't be copied")
 NOTHING = "Nothing special to check - still listen to the check mix (review folder) once."
 OLD_NOTHING = "Nothing special to check - still listen to review\\check_mix.wav once."
 

@@ -60,6 +60,8 @@ def _merge(base: dict, extra: dict) -> dict:
     for k, v in (extra or {}).items():
         if isinstance(v, dict) and isinstance(out.get(k), dict):
             out[k] = _merge(out[k], v)
+        elif v is None and isinstance(out.get(k), dict):
+            continue   # an empty section ("packaging:" with nothing below it) changes nothing
         else:
             out[k] = v
     return out
@@ -87,7 +89,7 @@ def load_user_settings() -> dict:
 def save_user_setting(section: str, key: str, value) -> None:
     """Change one of your settings (settings.yaml; updates of the tool keep it)."""
     data = load_user_settings()
-    data.setdefault(section, {})[key] = value
+    data[section] = dict(data.get(section) or {}, **{key: value})
     USER_SETTINGS.write_text("# Your settings (kept when the tool is updated). Defaults: config.yaml\n"
                              + yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
 

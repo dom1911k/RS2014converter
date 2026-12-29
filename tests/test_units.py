@@ -376,7 +376,13 @@ def test_bass_trainer_host(tmp_path):
         time.sleep(0.05)
     done = sent[-1]
     assert done["ok"] and done["psarc"].endswith("Band_Song_v1_p.psarc") and done["checks"] == ["Listen at 1:02."]
-    assert any(m == {"type": "step", "text": "Reading tab"} for m in sent)
+    assert any(m == {"type": "step", "text": "Reading the tab", "n": 4, "of": 10} for m in sent)
+    assert done["copiedTo"] == "" and not done["cancelled"]
+    # Sending the song again keeps what was filled in with the CDLC Maker.
+    (folder / "song.yaml").write_text("title: Song\nalbum: Best Of\nyear: 1999\n", encoding="utf-8")
+    text = bt.keep_song_edits(folder, 'title: "Song"\nyear: 2001\nchart_offset: 1.5\n')
+    assert "album: Best Of" in text and "1999" not in text and "chart_offset: 1.5" in text
+    assert bt.keep_song_edits(tmp_path / "nowhere", "title: x\n") == "title: x\n"
     # A short upload is caught.
     host.handle({"type": "begin", "folder": "Other", "files": [], "audio": {"name": "a.wav", "size": 10}})
     host.handle({"type": "chunk", "data": base64.b64encode(b"abc").decode()})
@@ -673,3 +679,73 @@ def test_host_sends_finished_cdlc_for_testing(tmp_path):
     assert sent[0]["type"] == "test-chart"
     with pytest.raises(ValueError):
         host.handle({"type": "test", "folder": str(tmp_path)})
+
+
+def test_failed_build_is_not_shown_as_done(tmp_path):
+    """A .psarc left over from an earlier build doesn't count when the last one failed."""
+    import os
+
+    from rs2014conv import maker
+
+    out = tmp_path / "song" / "output" / "Band - Song"
+    out.mkdir(parents=True)
+    psarc = out / "Band_Song_v1_p.psarc"
+    psarc.write_bytes(b"old build")
+    (out / "report.txt").write_text("x\n\nPackaging: FAILED - Wwise\n", encoding="utf-8")
+    assert maker.latest_result(tmp_path / "song").psarc is None
+    (out / "report.txt").write_text("x\n\nPackaging: headless build with RsPackager\n", encoding="utf-8")
+    res = maker.latest_result(tmp_path / "song")
+    assert res.psarc == psarc
+    # In Rocksmith only if it is this build, not an older file of the same name.
+    dlc = tmp_path / "dlc"
+    dlc.mkdir()
+    assert not maker.in_rocksmith(res, dlc) and not maker.in_rocksmith(res, None)
+    old = dlc / psarc.name
+    old.write_bytes(b"old")
+    assert not maker.in_rocksmith(res, dlc)
+    os.utime(old, (1, 1))
+    maker.install(res, dlc)
+    assert maker.in_rocksmith(res, dlc) and old.read_bytes() == b"old build"
+
+
+def test_steps_and_setup_check(tmp_path, monkeypatch):
+    import re
+
+    from rs2014conv import desktop, maker, pipeline
+
+    # Every step the build prints is known (a new one would stop the progress display).
+    steps = re.findall(r'^\s+step\("([^"]+)"\)', Path(pipeline.__file__).read_text(encoding="utf-8"), re.M)
+    assert len(steps) >= 10 and all(maker.step_info(x)[0] for x in steps if x != "Done")
+    assert maker.step_info("Something new") == (0, 10, "Something new")
+
+    monkeypatch.setattr(desktop, "find_wwise", lambda cfg=None: None)
+    dlc = tmp_path / "Rocksmith2014" / "dlc"
+    dlc.mkdir(parents=True)
+    cfg = {"packaging": {"copy_to_folder": str(dlc), "packager_path": ""}}
+
+    def found(kind, text):
+        return any(k == kind and text in t for k, t in desktop.check_setup(cfg))
+
+    (dlc / "song_v1.psarc").write_bytes(b"")
+    assert found("warn", "D3DX9_42.dll") and found("warn", "song_v1.psarc") and found("warn", "Rocksmith2014.exe")
+    (dlc.parent / "d3dx9_42.dll").write_bytes(b"")
+    (dlc.parent / "Rocksmith2014.exe").write_bytes(b"")
+    (dlc / "song_v1.psarc").rename(dlc / "song_v1_p.psarc")
+    (dlc.parent / "Rocksmith.ini").write_text("[Audio]\nRealToneCableOnly=1\n", encoding="utf-8")
+    assert found("ok", "D3DX9_42.dll") and not found("warn", "_p.psarc") and found("ok", "RealToneCableOnly=1")
+    cfg["packaging"]["copy_to_folder"] = ""
+    assert found("warn", "No Rocksmith dlc folder")
+
+
+def test_song_named_bass_is_not_its_own_stem(tmp_path, monkeypatch):
+    import make_cdlc
+
+    seen = []
+    monkeypatch.setattr("rs2014conv.pipeline.run", lambda inp, *a, **k: seen.append(inp) or tmp_path)
+    (tmp_path / "All About That Bass.mp3").write_bytes(b"x")
+    (tmp_path / "song.yaml").write_text("title: All About That Bass\nartist: Band\naudio: All About That Bass.mp3\n")
+    make_cdlc.main([str(tmp_path)])
+    assert seen[0].stem is None and seen[0].audio.name == "All About That Bass.mp3"
+    (tmp_path / "song_bass.wav").write_bytes(b"x")
+    make_cdlc.main([str(tmp_path)])
+    assert seen[1].stem.name == "song_bass.wav"
