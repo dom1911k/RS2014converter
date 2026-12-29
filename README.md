@@ -109,7 +109,15 @@ Open **RS2014 CDLC Maker** (desktop or Start menu):
    **▶ Listen to the check mix** plays the song with the chart, and the CDLC is already in
    Rocksmith (if your `dlc` folder was found). **▶ Test on the highway** opens the finished chart
    with its audio in the Bass Trainer player (Chrome, with the Bass Trainer extension): exactly the
-   notes and timing Rocksmith will show, to check before starting the game.
+   notes and timing Rocksmith will show, to check before starting the game. **▶ Start Rocksmith**
+   starts it. **Stop** ends a build.
+
+**Your songs** shows what is where: ✓ in Rocksmith, ○ made but not in Rocksmith, • not made yet.
+**Reinstalled Rocksmith, or changed the `dlc` folder?** *Put … finished CDLC into Rocksmith*
+(left, below the list) copies all of them back at once; **Put into Rocksmith** does it for one song.
+
+**Something doesn't show up in the game?** **Check my setup** (bottom right) looks for the usual
+reasons: the `dlc` folder, the CDLC enabler, files with a wrong name, Wwise.
 
 **Album cover:** if you don't choose a cover image, the album cover is looked up online (iTunes,
 then Deezer; title and artist must match, the original album is preferred over live versions,
@@ -402,7 +410,8 @@ report says how far off it was.
 | `The chosen tab track has no notes` | use `--track N` |
 | report says *tab and audio don't match well* | is it the same version of the song (live/studio, a radio edit)? Listen to the check mix there |
 | GPU not used (slow) | `setup.bat` installs the CUDA version only if `nvidia-smi` works. Update the NVIDIA driver and run `setup.bat` again |
-| song doesn't show in Rocksmith | the CDLC enabler must be installed. The file must end in `_p.psarc` and be in `Rocksmith2014\dlc` |
+| song doesn't show in Rocksmith | **Check my setup** in the CDLC Maker finds the usual reasons: the CDLC enabler must be installed. The file must end in `_p.psarc` and be in `Rocksmith2014\dlc` |
+| the bass sounds much too low in Rocksmith, even in the menu | turn **Emulated Bass** off in Rocksmith's settings (it is for playing bass on a guitar) |
 
 To start completely fresh, delete the `.venv` and `cache` folders and run `setup.bat`.
 

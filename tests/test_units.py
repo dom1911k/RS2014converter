@@ -486,6 +486,20 @@ def test_packaging_failure_and_repackage(tmp_path, monkeypatch):
     r = maker.latest_result(tmp_path / "song")
     assert r.psarc == psarc and r.checks == ["The tuning was guessed: E Standard."]
     assert maker.repackage_command(out)[-2:] == ["rs2014conv.repackage", str(out)]
+    # Rocksmith is running and holds the file: say so (the .psarc itself is made); the next try clears it.
+    dlc = tmp_path / "dlc"
+    dlc.mkdir()
+    config.save_user_setting("packaging", "copy_to_folder", str(dlc))
+
+    def in_use(*a, **k):
+        raise PermissionError(13, "in use")
+    with monkeypatch.context() as mp:
+        mp.setattr("shutil.copy2", in_use)
+        assert repackage.repackage(out)
+    assert any("Close Rocksmith" in c for c in maker.latest_result(tmp_path / "song").checks)
+    assert repackage.repackage(out)
+    r = maker.latest_result(tmp_path / "song")
+    assert r.checks == ["The tuning was guessed: E Standard."] and maker.in_rocksmith(r, dlc)
 
 
 def test_song_folder_keys(tmp_path, monkeypatch):
